@@ -101,6 +101,19 @@ button{cursor:pointer;border:none;background:none;color:var(--ink);font-family:i
 </head>
 <body>
 
+<!-- ログイン画面 -->
+<div id="loginScreen" style="display:none;position:fixed;inset:0;background:var(--bg);align-items:center;justify-content:center;flex-direction:column;gap:24px;z-index:200">
+  <h1 style="font-family:'Cormorant Garamond',serif;font-size:48px;font-weight:600;letter-spacing:.08em">Notes</h1>
+  <div style="width:48px;height:1px;background:var(--accent)"></div>
+  <p style="font-size:13px;color:var(--sub);letter-spacing:.1em">Googleアカウントでサインイン</p>
+  <button onclick="googleLogin()" style="display:flex;align-items:center;gap:12px;padding:14px 28px;border:1px solid var(--line);border-radius:2px;background:var(--panel);color:var(--ink);font-family:inherit;font-size:13px;letter-spacing:.08em;cursor:pointer;transition:all .2s" onmouseover="this.style.background='var(--accent)';this.style.color='#fff';this.style.borderColor='var(--accent)'" onmouseout="this.style.background='var(--panel)';this.style.color='var(--ink)';this.style.borderColor='var(--line)'">
+    <svg width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.18 1.48-4.97 2.31-8.16 2.31-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+    Google でログイン
+  </button>
+</div>
+
+<!-- アプリ本体 -->
+<div id="appWrap" style="display:none;width:100%;height:100vh;flex-direction:row">
 <!-- PC トグルボタン -->
 <button class="toggle" id="tL" onclick="document.body.classList.toggle('lcol')">❮</button>
 <button class="toggle" id="tR" onclick="document.body.classList.toggle('rcol')">❯</button>
@@ -187,6 +200,7 @@ button{cursor:pointer;border:none;background:none;color:var(--ink);font-family:i
       <button class="btn" onclick="fs(-1)" title="文字を小さく">A-</button>
       <button class="btn" onclick="fs(1)" title="文字を大きく">A+</button>
       <button class="btn" onclick="showHelp()">?</button>
+      <button class="btn" onclick="googleLogout()" title="ログアウト">↩</button>
     </div>
     <input id="search" placeholder="Search..." oninput="render()">
   </header>
@@ -250,9 +264,11 @@ function closeMobile(){
   document.getElementById('mnEdit').classList.add('active');
 }
 </script>
+</div><!-- /appWrap -->
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getDatabase, ref, set, onValue } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyAiXPJ7im-hMs3so9cJv4WV7pV-__Dz-1A",
@@ -266,8 +282,24 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 const db = getDatabase(app);
-const notesRef = ref(db, 'notes');
-const trashRef = ref(db, 'trash');
+const auth = getAuth(app);
+const provider = new GoogleAuthProvider();
+
+// ログイン画面表示
+function showLoginScreen(){
+  document.getElementById('appWrap').style.display='none';
+  document.getElementById('loginScreen').style.display='flex';
+}
+function showApp(){
+  document.getElementById('loginScreen').style.display='none';
+  document.getElementById('appWrap').style.display='flex';
+}
+window.googleLogin = function(){
+  signInWithPopup(auth, provider).catch(e=>alert('ログイン失敗: '+e.message));
+}
+window.googleLogout = function(){
+  if(confirm('ログアウトしますか?')) signOut(auth);
+}
 
 // 状態
 let notes = [];
@@ -276,6 +308,50 @@ let activeId = localStorage.getItem('activeId');
 let dragId = null;
 let saveTimer = null;
 let isRemoteUpdate = false;
+let notesRef, trashRef, unsubNotes, unsubTrash;
+
+// 認証状態を監視
+onAuthStateChanged(auth, (user) => {
+  if(user){
+    // ログイン済み → アプリ表示
+    const userEl=document.getElementById('userInfo');
+    if(userEl) userEl.textContent=user.displayName||user.email;
+    notesRef = ref(db, 'users/'+user.uid+'/notes');
+    trashRef = ref(db, 'users/'+user.uid+'/trash');
+    showApp();
+    startSync();
+  } else {
+    // 未ログイン → ログイン画面
+    showLoginScreen();
+  }
+});
+
+function startSync(){
+  onValue(notesRef, (snapshot) => {
+    const data = snapshot.val();
+    if(data){
+      isRemoteUpdate = true;
+      const arr = Array.isArray(data) ? data : Object.values(data);
+      notes = arr.filter(n=>n&&n.id);
+      if(!activeId || !notes.find(n=>n.id===activeId)) activeId = notes[0]?.id;
+      render();
+      isRemoteUpdate = false;
+    } else {
+      const local = JSON.parse(localStorage.getItem('notes')||'[]');
+      if(local.length){ notes = local; pushToFirebase(); }
+      else {
+        notes = [{id:Date.now().toString(),title:'Welcome',body:'Googleログインで同期完了!\n\nどのデバイスでも同じメモが使えます。',pinned:false,updated:Date.now(),order:0,parentId:null}];
+        activeId = notes[0].id;
+        pushToFirebase();
+      }
+      render();
+    }
+    setSyncStatus('ok');
+  });
+  onValue(trashRef, (snapshot) => {
+    trash = snapshot.val() ? Object.values(snapshot.val()).filter(n=>n&&n.id) : [];
+  });
+}
 
 // 同期ステータス表示
 function setSyncStatus(s){
@@ -286,36 +362,6 @@ function setSyncStatus(s){
   else if(s==='err'){el.textContent='✗ 同期エラー';el.className='err'}
   else{el.textContent='接続中...';el.className=''}
 }
-
-// Firebaseからリアルタイム受信
-onValue(notesRef, (snapshot) => {
-  const data = snapshot.val();
-  if(data){
-    isRemoteUpdate = true;
-    const arr = Array.isArray(data) ? data : Object.values(data);
-    notes = arr.filter(n=>n&&n.id); // nullや不正なデータを除外
-    if(!activeId || !notes.find(n=>n.id===activeId)) activeId = notes[0]?.id;
-    render();
-    isRemoteUpdate = false;
-  } else {
-    // 初回: localStorageから移行
-    const local = JSON.parse(localStorage.getItem('notes')||'[]');
-    if(local.length){
-      notes = local;
-      pushToFirebase();
-    } else {
-      notes = [{id:Date.now().toString(),title:'Welcome',body:'クラウド同期対応版へようこそ!\n\nPCとスマホどちらで書いても、自動で同期されます。',pinned:false,updated:Date.now(),order:0,parentId:null}];
-      activeId = notes[0].id;
-      pushToFirebase();
-    }
-    render();
-  }
-  setSyncStatus('ok');
-});
-
-onValue(trashRef, (snapshot) => {
-  trash = snapshot.val() ? Object.values(snapshot.val()) : [];
-});
 
 // Firebaseに保存(配列ではなくオブジェクト形式で保存)
 function pushToFirebase(){
